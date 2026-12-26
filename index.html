@@ -1,0 +1,1461 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hunter Eyes</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: Consolas, "Courier New", monospace;
+      user-select: none;
+    }
+    #wrap {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    canvas {
+      width: 100vw;
+      height: 100vh;
+      max-width: 177.78vh;
+      max-height: 56.25vw;
+      background: #000;
+      display: block;
+    }
+    #hint {
+      position: fixed;
+      right: 14px;
+      bottom: 10px;
+      color: rgba(255, 255, 255, 0.35);
+      font-size: 11px;
+      letter-spacing: 0.04em;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="game" width="1280" height="720"></canvas>
+  </div>
+  <div id="hint">F: schermo intero</div>
+  <div id="err" style="display:none;position:fixed;left:12px;bottom:12px;max-width:90vw;background:#200;color:#fca;border:1px solid #f55;padding:8px 12px;font-size:12px;z-index:99;"></div>
+
+  <script>
+  (() => {
+    "use strict";
+
+    window.addEventListener("error", (ev) => {
+      const el = document.getElementById("err");
+      if (el) { el.style.display = "block"; el.textContent = "Errore JS: " + (ev.message || ev.type); }
+    });
+    const LARG = 1280;
+    const ALT = 720;
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    // Offscreen per occhi (identici a OW=576, OH=315, OS=235)
+    const OW = 576, OH = 315, OS = 235, R_IRIS = 0.34;
+    const STEP_X = 6, STEP_Y = 9;
+    const COLS = OW / STEP_X; // 96
+    const ROWS = OH / STEP_Y; // 35
+    const NR = 128, NA = 720;
+
+    const CENTRI = [[315, 195], [965, 195]];
+    const MENU_CENTRI = [[318, 205], [962, 205]];
+    const MENU_SCALA = 1.18;
+
+    const SUOLO = 630, SX = 130, DX = 1150;
+    const ONDA_Y_MIN = 400.0;
+    const PIATTAFORME = [
+      [210, 405, 540],
+      [875, 1070, 540],
+      [525, 755, 455],
+    ];
+    const MODALITA = ["A TEMPO", "ENDLESS"];
+    const LAND_DUR = 0.16;
+
+    const TINTE = [
+  [255, 40, 15],
+  [40, 255, 90],
+  [40, 150, 255],
+  [185, 60, 255],
+  [255, 165, 20],
+  [225, 235, 245],
+];
+    const LIVELLI = [
+  { nome: "FACILE", pausa: 1.78, pre: 1.04, velOnda: 300, probDoppio: 0.15, molt: 1.0, probIncrocio: 0.10, probSpazzata: 0.08, scalaLacrima: 1.55, intLacrima: [5.8, 8.2], vy0Lacrima: 75.0, gravLacrima: 390.0 },
+  { nome: "MEDIO", pausa: 1.30, pre: 0.86, velOnda: 375, probDoppio: 0.32, molt: 1.5, probIncrocio: 0.19, probSpazzata: 0.14, scalaLacrima: 1.55, intLacrima: [4.6, 6.8], vy0Lacrima: 150.0, gravLacrima: 620.0 },
+  { nome: "DIFFICILE", pausa: 0.98, pre: 0.72, velOnda: 445, probDoppio: 0.48, molt: 2.0, probIncrocio: 0.25, probSpazzata: 0.20, scalaLacrima: 1.55, intLacrima: [3.6, 5.5], vy0Lacrima: 255.0, gravLacrima: 900.0 },
+  { nome: "INCUBO", pausa: 0.72, pre: 0.58, velOnda: 525, probDoppio: 0.64, molt: 3.0, probIncrocio: 0.31, probSpazzata: 0.24, scalaLacrima: 1.55, intLacrima: [2.8, 4.4], vy0Lacrima: 390.0, gravLacrima: 1280.0 },
+];
+
+    // PRNG deterministico (Mulberry32) per replicare il seed 7 degli occhi
+    function mulberry32(seed) {
+      let a = seed >>> 0;
+      return function () {
+        a |= 0;
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function gaussRandom(rng) {
+      let u = 0, v = 0;
+      while (u === 0) u = rng();
+      while (v === 0) v = rng();
+      return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+    }
+
+    function clamp(v, lo, hi) {
+      return v < lo ? lo : v > hi ? hi : v;
+    }
+
+    function mix(a, b, k) {
+      const t = clamp(k, 0, 1);
+      return a * (1 - t) + b * t;
+    }
+
+    // ---------- Palette e cache glifi ----------
+    let tinta = 0;
+    const ASCII_RAMP = " .:-=+*#%@";
+
+    function colRgb(i, scala = 15) {
+      const v = clamp(i / scala, 0, 1);
+      const base = TINTE[tinta];
+      const v4 = v * v * v * v;
+      return [
+        Math.min(255, Math.floor(base[0] * (0.18 + v) + 125 * v4)),
+        Math.min(255, Math.floor(base[1] * (0.18 + v) + 125 * v4)),
+        Math.min(255, Math.floor(base[2] * (0.18 + v) + 125 * v4)),
+      ];
+    }
+
+    function colCss(i, scala = 15) {
+      const [r, g, b] = colRgb(i, scala);
+      return `rgb(${r},${g},${b})`;
+    }
+
+    const cacheGlifi = new Map();
+    function glifo(fontPx, car, i, scala = 15) {
+      const idx = Math.max(0, Math.min(scala, i));
+      const key = `${tinta}|${fontPx}|${scala}|${car}|${idx}`;
+      let c = cacheGlifi.get(key);
+      if (!c) {
+        c = document.createElement("canvas");
+        c.width = Math.ceil(fontPx * 0.95);
+        c.height = Math.ceil(fontPx * 1.25);
+        const g = c.getContext("2d");
+        g.font = `bold ${fontPx}px Consolas, "Courier New", monospace`;
+        g.textAlign = "center";
+        g.textBaseline = "middle";
+        g.fillStyle = colCss(idx, scala);
+        g.fillText(car, c.width / 2, c.height / 2 + 0.5);
+        cacheGlifi.set(key, c);
+      }
+      return c;
+    }
+
+    function blitGlifo(fontPx, car, i, cx, cy, scala = 15) {
+      const img = glifo(fontPx, car, i, scala);
+      ctx.drawImage(img, cx - img.width / 2, cy - img.height / 2);
+    }
+
+    function testo(s, y, fontPx = 20, colore = null, x = null, align = "center") {
+      ctx.font = `bold ${fontPx}px Consolas, "Courier New", monospace`;
+      ctx.textBaseline = "top";
+      ctx.textAlign = x === null ? "center" : align;
+      ctx.fillStyle = colore || colCss(12);
+      ctx.fillText(s, x === null ? LARG / 2 : x, y);
+      ctx.textAlign = "left";
+    }
+
+    // ---------- Record persistente (localStorage, solo ENDLESS) ----------
+    const STORAGE_KEY = "hunter_eyes_record_v1";
+    function caricaRecord() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return { globale: 0, livelli: {} };
+        const d = JSON.parse(raw);
+        return {
+          globale: Number(d.globale) || 0,
+          livelli: d.livelli && typeof d.livelli === "object" ? d.livelli : {},
+        };
+      } catch (_) {
+        return { globale: 0, livelli: {} };
+      }
+    }
+    function salvaRecord() {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(recordDati)); } catch (_) {}
+    }
+    const recordDati = caricaRecord();
+
+    // ---------- Costruzione dati occhi realistici ----------
+    const rng = mulberry32(7);
+
+    function noiseSmooth(nx, ny) {
+      const small = document.createElement("canvas");
+      small.width = nx;
+      small.height = ny;
+      const sg = small.getContext("2d");
+      const id = sg.createImageData(nx, ny);
+      for (let k = 0; k < nx * ny; k++) {
+        const v = Math.floor(rng() * 255);
+        id.data[k * 4] = v;
+        id.data[k * 4 + 1] = v;
+        id.data[k * 4 + 2] = v;
+        id.data[k * 4 + 3] = 255;
+      }
+      sg.putImageData(id, 0, 0);
+      const full = document.createElement("canvas");
+      full.width = OW;
+      full.height = OH;
+      const fg = full.getContext("2d");
+      fg.imageSmoothingEnabled = true;
+      fg.drawImage(small, 0, 0, OW, OH);
+      const fd = fg.getImageData(0, 0, OW, OH).data;
+      const out = new Float32Array(OW * OH);
+      for (let i = 0; i < OW * OH; i++) out[i] = fd[i * 4] / 255.0 - 0.5;
+      return out;
+    }
+
+    const Xg = new Float32Array(COLS * ROWS);
+    const Yg = new Float32Array(COLS * ROWS);
+    const curvaG = new Float32Array(COLS * ROWS);
+    const alto0G = new Float32Array(COLS * ROWS);
+    const bassoG = new Float32Array(COLS * ROWS);
+    const carneG = new Float32Array(COLS * ROWS);
+
+    for (let i = 0; i < COLS; i++) {
+      const x = (i * STEP_X + 3 - OW / 2) / OS;
+      const c = clamp(1 - x * x, 0, 1);
+      const a0 = -0.27 * Math.pow(c, 0.7) - 0.11 * x;
+      const b0 = 0.22 * c - 0.11 * x;
+      for (let j = 0; j < ROWS; j++) {
+        const y = (j * STEP_Y + 4 - OH / 2) / OS;
+        const idx = i * ROWS + j;
+        Xg[idx] = x;
+        Yg[idx] = y;
+        curvaG[idx] = c;
+        alto0G[idx] = a0;
+        bassoG[idx] = b0;
+        carneG[idx] = 1 - (Math.pow((x + 0.9) / 0.11, 2) + Math.pow((y - 0.095) / 0.05, 2));
+      }
+    }
+
+    function pix(x, y) {
+      return [OW / 2 + x * OS, OH / 2 + y * OS];
+    }
+
+    // Pelle statica
+    const pelleFull = new Float32Array(OW * OH);
+    const nPelle = noiseSmooth(144, 79);
+    for (let px = 0; px < OW; px++) {
+      const x = (px - OW / 2) / OS;
+      const c = clamp(1 - x * x, 0, 1);
+      const a0 = -0.27 * Math.pow(c, 0.7) - 0.11 * x;
+      const b0 = 0.22 * c - 0.11 * x;
+      const piega = a0 - 0.065 - 0.015 * c;
+      for (let py = 0; py < OH; py++) {
+        const y = (py - OH / 2) / OS;
+        const idx = px * OH + py;
+        let v = 0;
+        if (Math.abs(x) < 1.05) {
+          const kP = 0.9 * Math.exp(-Math.pow((y - piega) / 0.035, 2));
+          v = mix(v, 75.0, kP);
+        }
+        if (Math.abs(x) < 1.0) {
+          v += 60.0 * Math.exp(-Math.pow((y - a0 + 0.05) / 0.07, 2)) * Math.pow(c, 0.3) * (1 + 2 * nPelle[idx]);
+        }
+        if (Math.abs(x) < 0.95) {
+          for (const [dist_, forza] of [[0.1, 55.0], [0.2, 32.0]]) {
+            const linea = b0 + dist_ * (0.4 + 0.6 * c);
+            v += forza * Math.exp(-Math.pow((y - linea) / 0.017, 2)) * Math.pow(c, 0.5);
+          }
+        }
+        pelleFull[idx] = clamp(v, 0, 255);
+      }
+    }
+
+    // Sopracciglia
+    const browCanvas = document.createElement("canvas");
+    browCanvas.width = OW;
+    browCanvas.height = OH;
+    const bg = browCanvas.getContext("2d");
+    bg.fillStyle = "#000";
+    bg.fillRect(0, 0, OW, OH);
+    const browCols = [125, 175, 95];
+    for (let k = 0; k < 1500; k++) {
+      const u = rng();
+      const bx = -0.95 + 1.95 * u + gaussRandom(rng) * 0.02;
+      const by = -0.37 - 0.14 * u + gaussRandom(rng) * 0.034 * (1.2 - u);
+      const [x0, y0] = pix(bx, by);
+      const [x1, y1] = pix(bx + 0.08, by - 0.035 + 0.05 * u);
+      const c = browCols[k % 3];
+      bg.strokeStyle = `rgb(${c},${c},${c})`;
+      bg.lineWidth = 1;
+      bg.beginPath();
+      bg.moveTo(x0, y0);
+      bg.lineTo(x1, y1);
+      bg.stroke();
+    }
+    const browData = bg.getImageData(0, 0, OW, OH).data;
+
+    // Vene
+    const veneCanvas = document.createElement("canvas");
+    veneCanvas.width = OW;
+    veneCanvas.height = OH;
+    const vg = veneCanvas.getContext("2d");
+    vg.fillStyle = "#000";
+    vg.fillRect(0, 0, OW, OH);
+    vg.lineWidth = 2;
+    for (let k = 0; k < 60; k++) {
+      const latoV = rng() < 0.5 ? -1 : 1;
+      let vx = latoV * (0.84 + rng() * 0.16);
+      let vy_ = -0.2 + rng() * 0.4;
+      const pts = [pix(vx, vy_)];
+      const steps = 8 + Math.floor(rng() * 15);
+      for (let s = 0; s < steps; s++) {
+        vx -= latoV * (0.008 + rng() * 0.02);
+        vy_ += (rng() - 0.5) * 0.044;
+        pts.push(pix(vx, vy_));
+      }
+      const c = 95 + Math.floor(rng() * 131);
+      vg.strokeStyle = `rgb(${c},${c},${c})`;
+      vg.beginPath();
+      vg.moveTo(pts[0][0], pts[0][1]);
+      for (let p = 1; p < pts.length; p++) vg.lineTo(pts[p][0], pts[p][1]);
+      vg.stroke();
+    }
+    const veneData = vg.getImageData(0, 0, OW, OH).data;
+
+    const nSclera = noiseSmooth(30, 20);
+    const pelleZ = new Float32Array(COLS * ROWS);
+    const browZ = new Float32Array(COLS * ROWS);
+    const scleraZ = new Float32Array(COLS * ROWS);
+
+    function blockAvg(data, i, j, useMax = false, stride = 4) {
+      let sum = 0, mx = 0, cnt = 0;
+      const xStart = i * STEP_X;
+      const yStart = j * STEP_Y;
+      for (let dx = 0; dx < STEP_X; dx++) {
+        for (let dy = 0; dy < STEP_Y; dy++) {
+          const v = data[((yStart + dy) * OW + (xStart + dx)) * stride];
+          sum += v;
+          if (v > mx) mx = v;
+          cnt++;
+        }
+      }
+      const avg = sum / cnt;
+      return useMax ? 0.45 * avg + 0.55 * mx : avg;
+    }
+
+    for (let i = 0; i < COLS; i++) {
+      for (let j = 0; j < ROWS; j++) {
+        const idx = i * ROWS + j;
+        pelleZ[idx] = blockAvg(pelleFull, i, j, false, 1);
+        browZ[idx] = clamp(blockAvg(browData, i, j, false) * 1.9, 0, 200);
+        const vz = blockAvg(veneData, i, j, true);
+        const x = Xg[idx], y = Yg[idx];
+        const px = i * STEP_X + 3, py = j * STEP_Y + 4;
+        let sc = mix(229.0, 159.0, (Math.abs(x) - 0.45) * 1.4) + nSclera[py * OW + px] * 14.0;
+        sc *= clamp(1.05 - 0.38 * (x * x + 1.5 * y * y), 0.4, 1.0);
+        scleraZ[idx] = mix(sc, 94.0, vz / 300.0);
+      }
+    }
+
+    // Iride (NR x NA)
+    function fibre(passo) {
+      const rowsB = Math.floor(NR / 16) + 2;
+      const colsB = Math.max(1, Math.floor(NA / passo));
+      const base = new Float32Array(rowsB * NA);
+      for (let r = 0; r < rowsB; r++) {
+        for (let c = 0; c < NA; c++) {
+          const srcC = Math.floor(c / passo) % colsB;
+          base[r * NA + c] = rng();
+        }
+      }
+      const out = new Float32Array(NR * NA);
+      for (let r = 0; r < NR; r++) {
+        const pos = (r / (NR - 1)) * (rowsB - 1.001);
+        const r0 = Math.floor(pos);
+        const f = pos - r0;
+        for (let a = 0; a < NA; a++) {
+          const v = base[r0 * NA + a] * (1 - f) + base[(r0 + 1) * NA + a] * f - 0.5;
+          out[r * NA + a] = v;
+        }
+      }
+      return out;
+    }
+
+    const f3 = fibre(3), f8 = fibre(8), f12 = fibre(12), f30 = fibre(30);
+    const irideLum = new Float32Array(NR * NA);
+    for (let r = 0; r < NR; r++) {
+      const v = r / (NR - 1);
+      for (let a = 0; a < NA; a++) {
+        const k = r * NA + a;
+        const trama = f3[k] * 0.8 + f8[k] * 0.8 + f30[k] * 0.5;
+        let c = mix(106.0, 65.0, (v - 0.45) * 2.2);
+        c = mix(c, 148.0, (0.42 + trama * 0.35 - v) * 5.0);
+        c = c * clamp(1 + trama * 0.85, 0.35, 1.7);
+        c = mix(c, 220.0, Math.exp(-Math.pow((v - 0.36 - f12[k] * 0.12) / 0.035, 2)) * 0.35);
+        c = mix(c, 19.0, (v - 0.83) * 6.0);
+        irideLum[k] = clamp(c, 0, 255);
+      }
+    }
+
+    const ciglia = [];
+    for (const [up, cnt] of [[true, 150], [false, 75]]) {
+      for (let k = 0; k < cnt; k++) {
+        ciglia.push([
+          rng() * 1.94 - 0.97,
+          0.6 + rng() * 0.65,
+          gaussRandom(rng) * 0.05,
+          up,
+        ]);
+      }
+    }
+
+    const telaCiglia = document.createElement("canvas");
+    telaCiglia.width = OW;
+    telaCiglia.height = OH;
+    const cg = telaCiglia.getContext("2d");
+
+    // ---------- Stato gioco ----------
+    let sguardi = [[0, 0], [0, 0]];
+    let caricaOcchio = [0, 0];
+    let pupillaR = [0.13, 0.13];
+    let prossimoBlink = [2.5 + Math.random() * 2.5, 3.0 + Math.random() * 2.5];
+    let scintille = [], braci = [], polvere = [], popups = [], attacchi = [];
+
+    let modalita = 0; // 0 = A TEMPO, 1 = ENDLESS
+    let livello = 1;
+    let secondi = "30";
+    let viteScelte = "";
+    let menuRiga = 0;
+    let avvisoMenu = "";
+    let avvisoTimer = 0;
+    let stato = "menu";
+    let nuovoCampo = true;
+
+    let px = 640, py = SUOLO, vy = 0, t = 0, prossimo = 1.25, prossimaLacrima = 3.8, passo = 0;
+    let durata = 30, vite = 1, viteMax = 1, invuln = 0, scossa = 0, colpoFlash = 0;
+    let aTerra = true, eraInAria = false, coyote = 0, scendiTimer = 0;
+    let versoPg = 1, correndoPg = false, landingTimer = 0, polvereTimer = 0;
+    let corsaBlend = 0, ariaBlend = 0, dropBlend = 0;
+    let punti = 0, nuovoRecord = false;
+
+    function pulisciScena() {
+      attacchi = [];
+      braci = [];
+      polvere = [];
+      popups = [];
+      scintille = [];
+      scossa = 0;
+      colpoFlash = 0;
+    }
+
+    function inizia() {
+      px = 640; py = SUOLO; vy = 0; t = 0;
+      attacchi = []; prossimo = 1.25; passo = 0;
+      prossimaLacrima = 3.2 + Math.random() * 1.6;
+      if (modalita === 0) {
+        const n = parseInt(secondi, 10);
+        durata = Number.isFinite(n) && n > 0 ? n : 30;
+        viteMax = 1;
+      } else {
+        durata = 0;
+        const n = parseInt(viteScelte, 10);
+        viteMax = Number.isFinite(n) && n > 0 ? n : 1;
+      }
+      vite = viteMax;
+      invuln = 0; scossa = 0; colpoFlash = 0;
+      aTerra = true; eraInAria = false; coyote = 0; scendiTimer = 0;
+      versoPg = 1; correndoPg = false; landingTimer = 0;
+      corsaBlend = 0; ariaBlend = 0; dropBlend = 0; polvereTimer = 0;
+      punti = 0; nuovoRecord = false;
+      caricaOcchio = [0, 0];
+      braci = []; polvere = []; popups = []; scintille = [];
+    }
+
+    function generaPolvere(x, y, n, dxBase = 0) {
+      for (let k = 0; k < n; k++) {
+        polvere.push([
+          x + (Math.random() - 0.5) * 20,
+          y - 2 - Math.random() * 4,
+          dxBase + (Math.random() - 0.5) * 130,
+          -10 - Math.random() * 35,
+          0.18 + Math.random() * 0.16,
+          Math.random() < 0.5 ? "." : ",",
+        ]);
+      }
+    }
+
+    function aggiungiPunti(valore, x, y, etichetta) {
+      if (modalita !== 1) return;
+      const guadagno = Math.round(valore * LIVELLI[livello].molt);
+      punti += guadagno;
+      if (x !== undefined && y !== undefined) {
+        popups.push([x, y, etichetta ? `${etichetta} +${guadagno}` : `+${guadagno}`, 0.78]);
+      }
+    }
+
+    function chiudiPartita() {
+      if (modalita !== 1) return;
+      const finale = Math.floor(punti);
+      const nomeLiv = LIVELLI[livello].nome;
+      const recLiv = Number(recordDati.livelli[nomeLiv] || 0);
+      if (finale > recLiv) {
+        recordDati.livelli[nomeLiv] = finale;
+        nuovoRecord = true;
+      }
+      if (finale > recordDati.globale) {
+        recordDati.globale = finale;
+        nuovoRecord = true;
+      }
+      if (nuovoRecord) salvaRecord();
+    }
+
+    function subisciDanno() {
+      if (invuln > 0 || stato !== "gioco") return;
+      if (modalita === 0) {
+        stato = "perso";
+        pulisciScena();
+        return;
+      }
+      vite -= 1;
+      if (vite <= 0) {
+        stato = "perso";
+        chiudiPartita();
+        pulisciScena();
+        return;
+      }
+      invuln = 1.70;
+      scossa = 0.35;
+      colpoFlash = 0.14;
+      for (let k = 0; k < 18; k++) {
+        braci.push([px, py - 24, (Math.random() - 0.5) * 480, -30 - Math.random() * 250, 0.55]);
+      }
+      popups.push([px, py - 70, "-1 VITA!", 0.9]);
+    }
+
+    function pupillaDi(n) {
+      const lato = n === 0 ? 1 : -1;
+      const [gx, gy] = sguardi[n];
+      return [CENTRI[n][0] + gx * OS, CENTRI[n][1] + (gy + 0.11 * lato * gx) * OS];
+    }
+
+    function bordoInferioreOcchio(n, xSchermo) {
+      const [cx, cy] = CENTRI[n];
+      const xLoc = (xSchermo - cx) / OS;
+      let xArr = n === 0 ? -xLoc : xLoc;
+      xArr = clamp(xArr, -0.88, 0.72);
+      const xEff = n === 0 ? -xArr : xArr;
+      const sx = cx + xEff * OS;
+      const curvaPt = Math.max(0, 1 - xArr * xArr);
+      const sy = cy + (0.22 * curvaPt - 0.11 * xArr) * OS;
+      return [sx, sy];
+    }
+
+    function estendiAlSuolo(da, bersaglio) {
+      const dx = bersaglio[0] - da[0];
+      const dy = Math.max(10, bersaglio[1] - da[1]);
+      const k = (SUOLO - da[1]) / dy;
+      const ex = da[0] + dx * k;
+      if (Math.abs(dx) > 1e-4) {
+        if (ex < -40) return [-40, da[1] + dy * ((-40 - da[0]) / dx)];
+        if (ex > LARG + 40) return [LARG + 40, da[1] + dy * ((LARG + 40 - da[0]) / dx)];
+      }
+      return [ex, SUOLO];
+    }
+
+    function distanza(p, a, b) {
+      const vx = b[0] - a[0], vy_ = b[1] - a[1];
+      const denom = vx * vx + vy_ * vy_;
+      if (denom < 1e-6) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+      const k = clamp(((p[0] - a[0]) * vx + (p[1] - a[1]) * vy_) / denom, 0, 1);
+      return Math.hypot(p[0] - (a[0] + k * vx), p[1] - (a[1] + k * vy_));
+    }
+
+    function nuovaLacrima() {
+      const L = LIVELLI[livello];
+      let occhio;
+      if (px < 560) occhio = Math.random() < 0.75 ? 0 : 1;
+      else if (px > 720) occhio = Math.random() < 0.75 ? 1 : 0;
+      else occhio = Math.random() < 0.5 ? 0 : 1;
+      const [sx, sy] = bordoInferioreOcchio(occhio, px + (Math.random() - 0.5) * 130);
+      attacchi.push({
+        tipo: "lacrima",
+        occhio,
+        x: sx,
+        yBordo: sy,
+        y: sy,
+        vy: L.vy0Lacrima,
+        grav: L.gravLacrima,
+        scala: L.scalaLacrima,
+        eta: 0,
+        pre: L.pre + 0.18,
+        colpito: false,
+      });
+    }
+
+    function nuovoAttacco() {
+      const L = LIVELLI[livello];
+      const r = Math.random();
+      if (r < 0.26 && !attacchi.some((a) => a.tipo === "onda")) {
+        const verso = px > 640 ? 1 : -1;
+        attacchi.push({
+          tipo: "onda",
+          x: verso > 0 ? SX : DX,
+          y: clamp(py, ONDA_Y_MIN, SUOLO),
+          verso,
+          vel: L.velOnda,
+          velY: 210 + livello * 30,
+          eta: 0,
+          pre: L.pre,
+          colpito: false,
+        });
+        return;
+      }
+      if (r < 0.26 + L.probIncrocio && !attacchi.some((a) => a.tipo === "incrociato" || a.tipo === "spazzata")) {
+        attacchi.push({
+          tipo: "incrociato",
+          tx: clamp(px, SX + 20, DX - 20),
+          ty: clamp(py - 24, SUOLO - 210, SUOLO - 20),
+          eta: 0,
+          pre: L.pre + 0.16,
+          durata: 0.36,
+          colpito: false,
+        });
+        return;
+      }
+      if (r < 0.26 + L.probIncrocio + L.probSpazzata && !attacchi.some((a) => a.tipo === "incrociato" || a.tipo === "spazzata")) {
+        const occhio = Math.random() < 0.5 ? 0 : 1;
+        const verso = px < 360 ? 1 : px > 920 ? -1 : (Math.random() < 0.5 ? 1 : -1);
+        const x0 = clamp(px - verso * 115, SX + 20, DX - 20);
+        const x1 = clamp(px + verso * 215, SX + 20, DX - 20);
+        const velSpaz = 185 + livello * 25;
+        attacchi.push({
+          tipo: "spazzata",
+          occhio,
+          x0,
+          x1,
+          verso,
+          eta: 0,
+          pre: L.pre + 0.12,
+          durata: Math.max(0.75, Math.abs(x1 - x0) / velSpaz),
+          colpito: false,
+        });
+        return;
+      }
+      const occhio = Math.random() < 0.5 ? 0 : 1;
+      attacchi.push({ tipo: "raggio", occhio, a: px, eta: 0, pre: L.pre, colpito: false });
+      if (Math.random() < L.probDoppio) {
+        const altro = clamp(px + (Math.random() < 0.5 ? -1 : 1) * (85 + Math.random() * 70), SX + 18, DX - 18);
+        attacchi.push({ tipo: "raggio", occhio: 1 - occhio, a: altro, eta: -0.15, pre: L.pre, colpito: false });
+      }
+    }
+
+    // ---------- Disegno occhi ----------
+    function disegnaOcchio(n, ap, carica, ora, centri = CENTRI, scala = 1.0, fontPx = 11) {
+      const [gx, gy] = sguardi[n];
+      const gxLoc = n === 0 ? -gx : gx;
+      const sxRoll = Math.round((gxLoc * OS * 0.15) / STEP_X);
+      const syRoll = Math.round((gy * OS * 0.085) / STEP_Y);
+
+      cg.fillStyle = "#000";
+      cg.fillRect(0, 0, OW, OH);
+      cg.lineCap = "round";
+      for (const [cxL, lung, caso, su] of ciglia) {
+        const c = Math.max(0, 1 - cxL * cxL);
+        const base = -0.11 * cxL + (su ? (-0.27 * Math.pow(c, 0.7) * ap + 0.22 * c * (1 - ap)) : 0.22 * c);
+        const verso = su ? (ap > 0.45 ? -1 : 1) : 1;
+        const L = (su ? 0.15 : 0.065) * lung * (0.45 + 0.55 * c);
+        const [ax, ay] = pix(cxL, base);
+        const [bx, by] = pix(cxL + cxL * L * 0.35 + caso * 0.3, base + verso * L * 0.6);
+        const [ex, ey] = pix(cxL + cxL * L * 0.85 + caso * 0.5, base + verso * L * 0.82);
+        cg.strokeStyle = "rgb(125,125,125)";
+        cg.lineWidth = su ? 5 : 4;
+        cg.beginPath(); cg.moveTo(ax, ay); cg.lineTo(bx, by); cg.stroke();
+        cg.strokeStyle = "rgb(85,85,85)";
+        cg.lineWidth = su ? 4 : 3;
+        cg.beginPath(); cg.moveTo(bx, by); cg.lineTo(ex, ey); cg.stroke();
+      }
+      const trattiData = cg.getImageData(0, 0, OW, OH).data;
+
+      const shiftF = carica * 1.15;
+      const s0 = Math.floor(shiftF);
+      const frac = shiftF - s0;
+      const [cx, cy] = centri[n];
+      const stepX = STEP_X * scala;
+      const stepY = STEP_Y * scala;
+      const x0 = cx - (OW * scala) / 2;
+      const y0 = cy - (OH * scala) / 2;
+      const segnoLuce = n === 1 ? 1 : -1;
+      const pPup = pupillaR[n] + 0.006 * Math.sin(ora * 4.3 + n);
+
+      for (let i = 0; i < COLS; i++) {
+        const srcI = n === 0 ? (COLS - 1 - i) : i;
+        const idxBase = srcI * ROWS;
+        const rollI = ((srcI - sxRoll) % COLS + COLS) % COLS;
+        const x = Xg[idxBase];
+        for (let j = 0; j < ROWS; j++) {
+          const idx = idxBase + j;
+          const rollJ = ((j - syRoll) % ROWS + ROWS) % ROWS;
+          const y = Yg[idx];
+          const alto = bassoG[idx] - (bassoG[idx] - alto0G[idx]) * ap;
+
+          let img = scleraZ[rollI * ROWS + rollJ];
+          const dx = (x - gxLoc) / (1 - 0.35 * gxLoc * gxLoc);
+          const dy = y - gy + 0.11 * gxLoc;
+          const r = Math.hypot(dx, dy);
+          if (r < R_IRIS * 1.06) {
+            if (pPup < r) {
+              const ir = clamp(Math.floor(((r - pPup) / Math.max(0.05, R_IRIS - pPup)) * (NR - 1)), 0, NR - 1);
+              const ia = clamp(Math.floor(((Math.atan2(dy, dx) / (2 * Math.PI) + 0.5) * (NA - 1))), 0, NA - 1);
+              const k = ir * NA + ia;
+              const pulso = 0.28 + 0.25 * carica;
+              const freq = 3 + 9 * carica;
+              let cIris = irideLum[k] * (1 + pulso * Math.sin(ora * freq - r * 45 + ia * 0.05));
+              cIris = mix(cIris, 5.4, (pPup - r) * 110 + 0.5);
+              cIris = Math.min(cIris * (1.35 + 0.55 * carica), 255);
+              img = mix(img, cIris, (R_IRIS * 1.04 - r) * 55);
+            } else {
+              img = 0;
+            }
+          }
+          if (r >= R_IRIS) img *= 0.72;
+          img *= 0.42 + 0.58 * clamp((y - alto) / 0.16, 0, 1);
+          img = mix(img, 117.0, clamp(carneG[idx] * 3, 0, 1));
+          img = mix(img, 148.0, 1 - (bassoG[idx] - y) / 0.035);
+
+          for (const [ox, oy, rx, ry, forza] of [
+            [-0.11, -0.06, 0.055, 0.045, 0.95],
+            [0.12, 0.07, 0.03, 0.022, 0.55],
+          ]) {
+            const d = Math.hypot((x - gxLoc * 0.8 - ox * segnoLuce) / rx, (y - gy * 0.8 - oy) / ry);
+            img = mix(img, 255.0, clamp((1.25 - d) * 2, 0, 1) * forza);
+          }
+
+          const b0 = j >= s0 ? browZ[srcI * ROWS + (j - s0)] : 0;
+          const b1 = j >= s0 + 1 ? browZ[srcI * ROWS + (j - s0 - 1)] : 0;
+          const browVal = frac > 0.01 ? b0 * (1 - frac) + b1 * frac : b0;
+          const pelleDyn = Math.max(pelleZ[idx], browVal);
+
+          const aperto = clamp((y - alto) * 90, 0, 1) * clamp((bassoG[idx] - y) * 90, 0, 1) * (Math.abs(x) < 1 ? 1 : 0);
+          img = mix(pelleDyn, img, aperto);
+          const orlo = Math.exp(-Math.pow((y - alto) / 0.014, 2)) + 0.45 * Math.exp(-Math.pow((y - bassoG[idx]) / 0.012, 2));
+          img = mix(img, 140 + 95 * carica, orlo * (Math.abs(x) < 1 ? 1 : 0));
+
+          const pxC = srcI * STEP_X + 3, pyC = j * STEP_Y + 4;
+          const tratto = trattiData[(pyC * OW + pxC) * 4];
+          const lum = tratto > 0 ? tratto : img;
+          const lev = clamp(Math.floor((lum / 235) * 31), 0, 31);
+          if (lev > 2) {
+            const ch = ASCII_RAMP[Math.floor((lev / 31) * 9.99)];
+            blitGlifo(fontPx, ch, lev, x0 + i * stepX + stepX * 0.5, y0 + j * stepY + stepY * 0.5, 31);
+          }
+        }
+      }
+    }
+
+    // ---------- Attacchi e arena ----------
+    function disegnaTratteggio(da, fine, ora, livI = 8) {
+      const dx = fine[0] - da[0], dy = fine[1] - da[1];
+      for (let k = 1; k < 28; k++) {
+        const q = (k + ((ora * 6) % 1)) / 28;
+        blitGlifo(11, ":", livI, da[0] + dx * q, da[1] + dy * q);
+      }
+    }
+
+    function disegnaRaggio(a, b, ora, conScintille = true) {
+      const dx = b[0] - a[0], dy = b[1] - a[1];
+      const lung = Math.hypot(dx, dy);
+      if (lung < 1) return;
+      const nx = dy / lung, ny = -dx / lung;
+      blitGlifo(20, "*", Math.floor(ora * 30) % 2 === 0 ? 15 : 12, a[0], a[1]);
+      const passi = Math.floor(lung / 11) + 1;
+      const specs = [[-13, ":", 7], [13, ":", 7], [-7, "#", 11], [7, "#", 11], [0, "@", 15]];
+      for (const [scarto, car, livI] of specs) {
+        for (let k = 0; k < passi; k++) {
+          const q = (k * 11) / lung;
+          const trema = scarto + Math.sin(ora * 42 + k) * 2;
+          blitGlifo(20, car, livI, a[0] + dx * q + nx * trema, a[1] + dy * q + ny * trema);
+        }
+      }
+      if (conScintille && b[1] >= SUOLO - 4) {
+        for (let k = 0; k < 2; k++) {
+          braci.push([b[0], b[1], (Math.random() - 0.5) * 320, -40 - Math.random() * 190, 0.45]);
+        }
+      }
+    }
+
+    function disegnaOnda(x, y, verso, ora) {
+      const inAria = y < SUOLO - 4;
+      for (let k = -5; k <= 5; k++) {
+        const coda = k * verso < 0;
+        const alt = Math.max(1, Math.round((3 - Math.abs(k) * (coda ? 0.35 : 0.55)) + Math.sin(ora * 25 + k) * 0.5));
+        for (let h = 0; h < alt; h++) {
+          const car = h === alt - 1 ? "^" : (Math.abs(k) < 2 ? "@" : "#");
+          blitGlifo(20, car, 15 - h * 2 - Math.abs(k), x + k * 8, y - 10 - h * 10);
+        }
+        if (inAria && coda && Math.abs(k) >= 2) {
+          blitGlifo(11, "-", 7 - Math.floor(Math.abs(k) / 2), x + k * 9, y - 1);
+        }
+      }
+    }
+
+    function disegnaLacrima(x, y, scala, ora, cadendo = true) {
+      const rx = Math.max(7, 12 * scala);
+      const ry = Math.max(10, 17 * scala);
+      const pxX = 6, pxY = 8;
+      const cols = Math.max(1, Math.ceil(rx / pxX));
+      const rTop = Math.max(2, Math.ceil((ry * 1.25) / pxY));
+      const rBot = Math.max(1, Math.ceil(ry / pxY));
+      let jMin = Math.floor((-ry * 1.25) / pxY);
+      while (jMin > -rTop && ((jMin - 1) * pxY) / ry >= -1.25) jMin--;
+      while (jMin < 0 && (jMin * pxY) / ry < -1.25) jMin++;
+      const brillo = Math.floor(ora * 14) % 2 === 0 ? 15 : 13;
+      const puntaY = y + jMin * pxY;
+
+      for (let j = jMin; j <= rBot; j++) {
+        const dy = j * pxY;
+        const yn = dy / ry;
+        if (yn < -1.25 || yn > 1) continue;
+        const w = yn >= 0 ? Math.sqrt(Math.max(0, 1 - yn * yn)) : Math.pow(1 - (-yn / 1.25), 1.35);
+        for (let i = -cols; i <= cols; i++) {
+          const dx = i * pxX;
+          const xn = dx / rx;
+          if (w < 0.16) {
+            if (i === 0) blitGlifo(11, j === jMin ? "^" : "|", 10, x, y + dy);
+            continue;
+          }
+          const d = Math.abs(xn) / w;
+          if (d > 1) continue;
+          let car = "o", livI = 10;
+          if (j === jMin && i === 0) { car = "^"; livI = 10; }
+          else if (d > 0.72) {
+            if (yn > 0.65) { car = Math.abs(xn) < 0.45 ? "_" : "."; livI = 12; }
+            else { car = xn < 0 ? "(" : ")"; livI = 11; }
+          } else if (Math.abs(xn + 0.34) < 0.28 && Math.abs(yn - 0.1) < 0.3) {
+            car = "@"; livI = brillo;
+          } else if (d < 0.42 && yn > -0.2) {
+            car = "#"; livI = 13;
+          }
+          blitGlifo(11, car, livI, x + dx, y + dy);
+        }
+      }
+      if (cadendo) {
+        for (let k = 1; k < 4; k++) {
+          blitGlifo(11, k === 1 ? "|" : ":", Math.max(4, 10 - k * 2), x, puntaY - 2 - k * 9);
+        }
+      }
+    }
+
+    function disegnaPiattaforme() {
+      const nChars = Math.floor((DX - SX) / 11);
+      testo("=".repeat(nChars), SUOLO - 6, 20, colCss(13), SX, "left");
+      for (let riga = 1; riga < 4; riga++) {
+        const pat = ("/\\ ".repeat(60)).slice(riga, riga + Math.max(0, nChars - riga * 4));
+        testo(pat, SUOLO - 6 + riga * 18, 20, colCss(8 - riga * 2), SX + riga * 22, "left");
+      }
+      if (stato === "gioco" || stato === "pausa") {
+        for (const [x1, x2, yp] of PIATTAFORME) {
+          const larg = Math.max(4, Math.floor((x2 - x1) / 11));
+          testo("[" + "=".repeat(larg - 2) + "]", yp - 6, 20, colCss(12), x1, "left");
+          testo(" \\" + "-".repeat(Math.max(0, larg - 4)) + "/", yp + 7, 20, colCss(5), x1, "left");
+        }
+      }
+    }
+
+    // ---------- Stickman articolato continuo ----------
+    function mixP(p1, p2, k) { return [mix(p1[0], p2[0], k), mix(p1[1], p2[1], k)]; }
+    function mixArto(a1, a2, k) { return [mixP(a1[0], a2[0], k), mixP(a1[1], a2[1], k)]; }
+    function arto2Seg(p0, ang1, l1, ang2, l2) {
+      const p1 = [p0[0] + Math.sin(ang1) * l1, p0[1] + Math.cos(ang1) * l1];
+      const p2 = [p1[0] + Math.sin(ang2) * l2, p1[1] + Math.cos(ang2) * l2];
+      return [p1, p2];
+    }
+    function carSegmento(dx, dy) {
+      if (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) return "|";
+      let ang = (Math.atan2(dy, dx) * 180) / Math.PI;
+      if (ang > 90) ang -= 180;
+      else if (ang < -90) ang += 180;
+      if (Math.abs(ang) <= 22) return "-";
+      if (Math.abs(ang) >= 68) return "|";
+      return ang > 0 ? "\\" : "/";
+    }
+
+    function calcolaScheletro(cammina, corsaB, ariaB, velY, verso, landK, dropB, ora) {
+      const resp = Math.sin(ora * 3.6) * 1.4;
+      const sway = Math.sin(ora * 2.1) * 1.2;
+      const idleBacino = [0, -24.5 + resp * 0.4];
+      const idleSpalla = [0, -39.5 + resp * 0.8];
+      const idleTesta = [0, -50.5 + resp];
+      const idleGB = [[-4, -13], [-5.5, -2.5]];
+      const idleGF = [[4, -13], [5.5, -2.5]];
+      const idleBB = [[-7.5, -30.5 + resp * 0.6], [-9.5 - sway, -20.5 + resp * 0.5]];
+      const idleBF = [[7.5, -30.5 + resp * 0.6], [9.5 + sway, -20.5 + resp * 0.5]];
+
+      const bob = -Math.abs(Math.sin(cammina)) * 3.4;
+      const lean = 0.28 + 0.05 * Math.cos(2 * cammina);
+      const runBacino = [0, -24 + bob];
+      const runSpalla = [Math.sin(lean) * 15, runBacino[1] - Math.cos(lean) * 15];
+      const runTesta = [runSpalla[0] + 2.2, runSpalla[1] - 11];
+
+      const gambaCorsa = (ph) => {
+        const hipAng = 0.86 * Math.sin(ph) + 0.12;
+        const richiamo = Math.max(0, -Math.cos(ph - 0.3));
+        const spinta = Math.max(0, Math.sin(ph));
+        const kneeBend = 0.2 + 0.9 * richiamo + 0.18 * (1 - spinta) * (1 - Math.abs(Math.sin(ph)));
+        return arto2Seg(runBacino, hipAng, 12, hipAng - kneeBend, 12);
+      };
+      const braccioCorsa = (ph) => {
+        const shAng = -0.8 * Math.sin(ph) + 0.1;
+        const elBend = 0.9 + 0.35 * Math.max(0, -Math.sin(ph));
+        return arto2Seg(runSpalla, shAng, 9.5, shAng + elBend, 9);
+      };
+
+      let bacino = mixP(idleBacino, runBacino, corsaB);
+      let spalla = mixP(idleSpalla, runSpalla, corsaB);
+      let testa = mixP(idleTesta, runTesta, corsaB);
+      let gBack = mixArto(idleGB, gambaCorsa(cammina + Math.PI), corsaB);
+      let gFront = mixArto(idleGF, gambaCorsa(cammina), corsaB);
+      let bBack = mixArto(idleBB, braccioCorsa(cammina + Math.PI), corsaB);
+      let bFront = mixArto(idleBF, braccioCorsa(cammina), corsaB);
+
+      if (ariaB > 0.01) {
+        const u = clamp(velY / 480, -1, 1);
+        let aBacino, aSpalla, aTesta, aGF, aGB, aBF, aBB;
+        if (u < 0) {
+          const k = -u;
+          aBacino = [0, mix(-24, -26.5, k)];
+          aSpalla = [mix(2, 3, k), aBacino[1] - 15];
+          aTesta = [aSpalla[0] + 1.5, aSpalla[1] - 11];
+          aGF = arto2Seg(aBacino, mix(1.05, 0.85, k), 12, mix(-0.45, -0.15, k), 11.5);
+          aGB = arto2Seg(aBacino, mix(-0.55, -0.3, k), 12, mix(-1.1, -0.45, k), 12);
+          aBF = arto2Seg(aSpalla, mix(1.4, 2.25, k), 9.5, mix(1.75, 2.55, k), 9);
+          aBB = arto2Seg(aSpalla, mix(-1.35, -2.05, k), 9.5, mix(-1.7, -2.35, k), 9);
+        } else {
+          const k = u;
+          aBacino = [0, mix(-24, -25.5, k)];
+          aSpalla = [mix(2, 0.5, k), aBacino[1] - 15];
+          aTesta = [aSpalla[0] + 0.5, aSpalla[1] - 11];
+          aGF = arto2Seg(aBacino, mix(1.05, 0.32, k), 12, mix(-0.45, 0.08, k), 12);
+          aGB = arto2Seg(aBacino, mix(-0.55, -0.32, k), 12, mix(-1.1, -0.15, k), 12);
+          aBF = arto2Seg(aSpalla, mix(1.4, 2.15, k), 9.5, mix(1.75, 2.4, k), 9);
+          aBB = arto2Seg(aSpalla, mix(-1.35, -2.1, k), 9.5, mix(-1.7, -2.35, k), 9);
+        }
+        if (dropB > 0.01) {
+          const dBacino = [0, -24.5], dSpalla = [1.5, -39.5], dTesta = [2, -50.5];
+          aBacino = mixP(aBacino, dBacino, dropB);
+          aSpalla = mixP(aSpalla, dSpalla, dropB);
+          aTesta = mixP(aTesta, dTesta, dropB);
+          aGB = mixArto(aGB, arto2Seg(dBacino, -0.45, 12, -0.1, 11.5), dropB);
+          aGF = mixArto(aGF, arto2Seg(dBacino, 0.5, 12, -0.55, 11), dropB);
+          aBB = mixArto(aBB, arto2Seg(dSpalla, -1.95, 9.5, -2.35, 9), dropB);
+          aBF = mixArto(aBF, arto2Seg(dSpalla, 1.95, 9.5, 2.35, 9), dropB);
+        }
+        bacino = mixP(bacino, aBacino, ariaB);
+        spalla = mixP(spalla, aSpalla, ariaB);
+        testa = mixP(testa, aTesta, ariaB);
+        gBack = mixArto(gBack, aGB, ariaB);
+        gFront = mixArto(gFront, aGF, ariaB);
+        bBack = mixArto(bBack, aBB, ariaB);
+        bFront = mixArto(bFront, aBF, ariaB);
+      }
+
+      if (landK > 0.01) {
+        const sq = Math.sin(Math.min(1, landK) * Math.PI * 0.5);
+        bacino = mixP(bacino, [0, -18], sq);
+        spalla = mixP(spalla, [2, -31.5], sq);
+        testa = mixP(testa, [2.5, -42], sq);
+        gBack = mixArto(gBack, [[-8.5, -12], [-9.5, -2.5]], sq);
+        gFront = mixArto(gFront, [[9, -12], [10.5, -2.5]], sq);
+        bBack = mixArto(bBack, [[-9.5, -26.5], [-13.5, -20.5]], sq);
+        bFront = mixArto(bFront, [[10.5, -26.5], [14.5, -20.5]], sq);
+      }
+
+      const maxFootY = Math.max(gBack[1][1], gFront[1][1]);
+      if (maxFootY > -2 && ariaB < 0.25) {
+        const lift = maxFootY + 2;
+        bacino = [bacino[0], bacino[1] - lift];
+        spalla = [spalla[0], spalla[1] - lift];
+        testa = [testa[0], testa[1] - lift];
+        gBack = [[gBack[0][0], gBack[0][1] - lift], [gBack[1][0], gBack[1][1] - lift]];
+        gFront = [[gFront[0][0], gFront[0][1] - lift], [gFront[1][0], gFront[1][1] - lift]];
+        bBack = [[bBack[0][0], bBack[0][1] - lift], [bBack[1][0], bBack[1][1] - lift]];
+        bFront = [[bFront[0][0], bFront[0][1] - lift], [bFront[1][0], bFront[1][1] - lift]];
+      }
+
+      const s = verso >= 0 ? 1 : -1;
+      const fl = (p) => [p[0] * s, p[1]];
+      const flA = (a) => [fl(a[0]), fl(a[1])];
+      return [fl(testa), fl(spalla), fl(bacino), flA(gBack), flA(gFront), flA(bBack), flA(bFront)];
+    }
+
+    function drawStickman(x, y, cammina, corsaB, ariaB, velY, verso, landK, dropB, ora) {
+      const [testa, spalla, bacino, gb, gf, bb, bf] = calcolaScheletro(
+        cammina, corsaB, ariaB, velY, verso, landK, dropB, ora
+      );
+      const seg = (p0, p1, lum) => {
+        blitGlifo(17, carSegmento(p1[0] - p0[0], p1[1] - p0[1]), lum, x + (p0[0] + p1[0]) * 0.5, y + (p0[1] + p1[1]) * 0.5);
+      };
+      seg(bacino, gb[0], 10); seg(gb[0], gb[1], 10);
+      seg(spalla, bb[0], 10); seg(bb[0], bb[1], 10);
+      seg(bacino, spalla, 15);
+      blitGlifo(20, "O", 15, x + testa[0], y + testa[1]);
+      seg(bacino, gf[0], 15); seg(gf[0], gf[1], 15);
+      seg(spalla, bf[0], 15); seg(bf[0], bf[1], 15);
+    }
+
+    function bersaglioOcchio(n) {
+      for (const a of attacchi) {
+        if (a.eta < 0) continue;
+        if (a.tipo === "raggio" && a.occhio === n) return [a.a, SUOLO];
+        if (a.tipo === "incrociato") return [a.tx, a.ty];
+        if (a.tipo === "spazzata" && a.occhio === n) {
+          if (a.eta < a.pre) return [a.x0, SUOLO];
+          const prog = Math.min(1, (a.eta - a.pre) / a.durata);
+          return [a.x0 + (a.x1 - a.x0) * prog, SUOLO];
+        }
+      }
+      return null;
+    }
+
+    function mostraAvviso(msg) {
+      avvisoMenu = msg;
+      avvisoTimer = 1.8;
+    }
+
+    // ---------- Input ----------
+    const keys = new Set();
+    window.addEventListener("keydown", (e) => {
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "Tab"].includes(e.code)) {
+        e.preventDefault();
+      }
+      if (e.code === "KeyF") {
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+        else document.exitFullscreen?.().catch(() => {});
+        return;
+      }
+      const firstPress = !keys.has(e.code);
+      keys.add(e.code);
+      if (!firstPress) return;
+
+      const nomeLiv = LIVELLI[livello].nome;
+      if (e.code === "KeyC") {
+        tinta = (tinta + 1) % TINTE.length;
+        return;
+      }
+      if (stato === "menu") {
+        if (e.code === "Tab") { modalita = 1 - modalita; nuovoCampo = true; avvisoTimer = 0; }
+        else if (e.code === "ArrowUp" || e.code === "KeyW") menuRiga = (menuRiga + 2) % 3;
+        else if (e.code === "ArrowDown" || e.code === "KeyS") menuRiga = (menuRiga + 1) % 3;
+        else if (e.code === "ArrowLeft" || e.code === "KeyA") {
+          if (menuRiga === 0) { modalita = 1 - modalita; nuovoCampo = true; avvisoTimer = 0; }
+          else livello = Math.max(0, livello - 1);
+        } else if (e.code === "ArrowRight" || e.code === "KeyD") {
+          if (menuRiga === 0) { modalita = 1 - modalita; nuovoCampo = true; avvisoTimer = 0; }
+          else livello = Math.min(3, livello + 1);
+        } else if (/^Digit[0-9]$/.test(e.code)) {
+          const d = e.key;
+          if (modalita === 0) secondi = nuovoCampo ? d : (secondi + d).slice(0, 3);
+          else viteScelte = (nuovoCampo || viteScelte === "") ? (d === "0" ? "" : d) : (viteScelte + d).slice(0, 2);
+          nuovoCampo = false; avvisoTimer = 0;
+        } else if (e.code === "Backspace") {
+          if (modalita === 0) secondi = secondi.slice(0, -1);
+          else viteScelte = viteScelte.slice(0, -1);
+          nuovoCampo = false;
+        } else if (e.code === "Enter" || e.code === "NumpadEnter") {
+          if (modalita === 0) {
+            if (secondi && parseInt(secondi, 10) > 0) { inizia(); stato = "gioco"; }
+            else { menuRiga = 1; mostraAvviso("Inserisci i secondi da sopravvivere (> 0)"); }
+          } else {
+            if (viteScelte && parseInt(viteScelte, 10) > 0) { inizia(); stato = "gioco"; }
+            else { menuRiga = 1; mostraAvviso("Scegli prima il numero di vite (1-99)"); }
+          }
+        }
+      } else if (stato === "gioco") {
+        if ((e.code === "Space" || e.code === "KeyW" || e.code === "ArrowUp") && (aTerra || coyote > 0)) {
+          vy = -620; aTerra = false; coyote = 0; landingTimer = 0;
+          generaPolvere(px, py, 5);
+        } else if ((e.code === "KeyS" || e.code === "ArrowDown") && aTerra && py < SUOLO - 1) {
+          scendiTimer = 0.22; aTerra = false; py += 4;
+        } else if (e.code === "KeyP" || e.code === "Escape") {
+          stato = e.code === "Escape" ? "menu" : "pausa";
+          if (stato === "menu") { nuovoCampo = true; pulisciScena(); }
+        }
+      } else if (stato === "pausa") {
+        if (e.code === "KeyP" || e.code === "Enter" || e.code === "NumpadEnter") stato = "gioco";
+        else if (e.code === "Escape") { stato = "menu"; nuovoCampo = true; pulisciScena(); }
+      } else {
+        if (e.code === "Enter" || e.code === "NumpadEnter") { inizia(); stato = "gioco"; }
+        else if (e.code === "KeyM" || e.code === "Escape") { stato = "menu"; nuovoCampo = true; pulisciScena(); }
+      }
+    });
+    window.addEventListener("keyup", (e) => keys.delete(e.code));
+
+    // ---------- Loop principale ----------
+    let lastTime = performance.now();
+    inizia();
+
+    function frame(now) {
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+      const ora = now / 1000;
+      const L = LIVELLI[livello];
+      const nomeLiv = L.nome;
+      const recLiv = Number(recordDati.livelli[nomeLiv] || 0);
+
+      if (stato === "vinto" || stato === "perso") {
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, LARG, ALT);
+        if (modalita === 0) {
+          if (stato === "vinto") {
+            testo("SEI SOPRAVVISSUTO!", 230, 52, colCss(15));
+            testo(`Hai resistito ${durata} secondi`, 322, 20);
+          } else {
+            testo("HAI PERSO", 230, 52, colCss(15));
+            testo(`Hai resistito ${t.toFixed(1)} / ${durata} secondi`, 322, 20);
+          }
+          testo(`Modalità: A TEMPO   |   Difficoltà: ${nomeLiv}`, 362, 20, colCss(10));
+          testo("INVIO riprova   -   M menu   -   C colore", 436, 20, colCss(9));
+        } else {
+          testo("HAI PERSO", 205, 52, colCss(15));
+          testo(`Hai resistito ${t.toFixed(1)} secondi   |   Difficoltà: ${nomeLiv}`, 292, 20);
+          testo(`Vite scelte: ${viteMax}`, 328, 20, colCss(11));
+          testo(`Punteggio: ${String(Math.floor(punti)).padStart(6, "0")}   |   Record ${nomeLiv}: ${String(recLiv).padStart(6, "0")}`, 368, 20, colCss(14));
+          testo(`Record globale: ${String(recordDati.globale).padStart(6, "0")}`, 404, 20, colCss(10));
+          if (nuovoRecord) testo("*** NUOVO RECORD! ***", 444, 20, colCss(Math.floor(ora * 6) % 2 === 0 ? 15 : 10));
+          testo("INVIO riprova   -   M menu   -   C colore", 494, 20, colCss(9));
+        }
+        requestAnimationFrame(frame);
+        return;
+      }
+
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, LARG, ALT);
+      if (avvisoTimer > 0) avvisoTimer = Math.max(0, avvisoTimer - dt);
+
+      if (stato === "menu") {
+        attacchi = [];
+        for (let n = 0; n < 2; n++) {
+          caricaOcchio[n] += (0 - caricaOcchio[n]) * Math.min(1, dt * 4);
+          const scatto = Math.sin(Math.floor(ora * 1.8 + n * 1.7) * 12.9);
+          const mx = 0.2 * Math.sin(ora * 0.45) + 0.03 * scatto;
+          const my = 0.05 + 0.04 * Math.sin(ora * 0.31) + 0.015 * scatto;
+          const k = Math.min(1, dt * 6);
+          sguardi[n][0] += (mx - sguardi[n][0]) * k;
+          sguardi[n][1] += (my - sguardi[n][1]) * k;
+          pupillaR[n] += (0.145 - pupillaR[n]) * Math.min(1, dt * 6);
+          if (ora > prossimoBlink[n] + 0.22) prossimoBlink[n] = ora + 2.2 + Math.random() * 3.6;
+          const blink = ora > prossimoBlink[n] ? Math.max(0.03, Math.abs((ora - prossimoBlink[n]) / 0.11 - 1)) : 1;
+          disegnaOcchio(n, blink, caricaOcchio[n], ora, MENU_CENTRI, MENU_SCALA, 13);
+        }
+        testo("H U N T E R   E Y E S", 376, 52, colCss(15));
+        const marca = (idx, s) => (menuRiga === idx ? [`> ${s} <`, colCss(15)] : [s, colCss(11)]);
+        const [s0, c0] = marca(0, `Modalità:  < ${MODALITA[modalita]} >   (TAB)`);
+        testo(s0, 446, 20, c0);
+        if (modalita === 0) {
+          const [s1, c1] = marca(1, `Secondi da sopravvivere: [${secondi}_]   (scrivi il numero)`);
+          testo(s1, 482, 20, c1);
+          const [s2, c2] = marca(2, `Difficoltà:  < ${nomeLiv} >   (A / D)`);
+          testo(s2, 518, 20, c2);
+          if (avvisoTimer > 0) testo(avvisoMenu, 556, 20, colCss(15));
+        } else {
+          const [s1, c1] = marca(1, `Vite (scelte da te): [${viteScelte || ""}_]   (scrivi 1-99)`);
+          testo(s1, 482, 20, c1);
+          const [s2, c2] = marca(2, `Difficoltà:  < ${nomeLiv} >   (A / D)`);
+          testo(s2, 518, 20, c2);
+          if (avvisoTimer > 0) testo(avvisoMenu, 556, 20, colCss(15));
+          else testo(`Record ${nomeLiv}: ${String(recLiv).padStart(6, "0")}   |   Record globale: ${String(recordDati.globale).padStart(6, "0")}`, 556, 20, colCss(10));
+        }
+        testo("INVIO inizia  -  TAB modalità  -  SU/GIU voce  -  A/D cambia  -  C colore  -  F schermo intero", 602, 20, colCss(9));
+        requestAnimationFrame(frame);
+        return;
+      }
+
+      // Fisica gioco
+      if (stato === "gioco") {
+        t += dt;
+        if (modalita === 1) punti += 15 * L.molt * dt;
+        invuln = Math.max(0, invuln - dt);
+        scossa = Math.max(0, scossa - dt);
+        colpoFlash = Math.max(0, colpoFlash - dt);
+        scendiTimer = Math.max(0, scendiTimer - dt);
+        landingTimer = Math.max(0, landingTimer - dt);
+        polvereTimer = Math.max(0, polvereTimer - dt);
+
+        const dir = (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0);
+        if (dir !== 0) versoPg = dir;
+        px = clamp(px + dir * 390 * dt, SX + 14, DX - 14);
+        passo += dt * 14.5 * Math.abs(dir);
+        if (dir !== 0 && aTerra && polvereTimer <= 0) {
+          generaPolvere(px - versoPg * 8, py, 1, -versoPg * 30);
+          polvereTimer = 0.11;
+        }
+
+        const pyPrev = py;
+        vy += 1700 * dt;
+        py += vy * dt;
+        const eraATerra = aTerra;
+        aTerra = false;
+        if (vy >= 0 && scendiTimer <= 0) {
+          for (const [x1, x2, yp] of PIATTAFORME) {
+            if (x1 - 8 <= px && px <= x2 + 8 && pyPrev <= yp + 6 && py >= yp) {
+              py = yp; vy = 0; aTerra = true; break;
+            }
+          }
+        }
+        if (py >= SUOLO) { py = SUOLO; vy = 0; aTerra = true; }
+        correndoPg = dir !== 0 && aTerra;
+
+        if (aTerra) {
+          if (eraInAria) {
+            landingTimer = LAND_DUR;
+            generaPolvere(px - 8, py, 3, -35);
+            generaPolvere(px + 8, py, 3, 35);
+          }
+          coyote = 0.08; eraInAria = false;
+        } else {
+          eraInAria = true;
+          coyote = !(eraATerra && vy < 0) ? Math.max(0, coyote - dt) : 0;
+        }
+
+        const targetCorsa = correndoPg ? 1 : 0;
+        const targetAria = (!aTerra && py < SUOLO - 1) ? 1 : 0;
+        const targetDrop = (targetAria > 0.5 && scendiTimer > 0) ? 1 : 0;
+        corsaBlend += (targetCorsa - corsaBlend) * Math.min(1, dt * (targetCorsa > corsaBlend ? 11.5 : 9));
+        ariaBlend += (targetAria - ariaBlend) * Math.min(1, dt * (targetAria > ariaBlend ? 16 : 12));
+        dropBlend += (targetDrop - dropBlend) * Math.min(1, dt * (targetDrop > dropBlend ? 18 : 10));
+
+        if (modalita === 0 && t >= durata) { stato = "vinto"; pulisciScena(); requestAnimationFrame(frame); return; }
+        if (t > prossimo && (modalita === 1 || t < durata - 1)) {
+          nuovoAttacco();
+          prossimo = t + L.pausa * (0.84 + Math.random() * 0.31);
+        }
+        if (t > prossimaLacrima && (modalita === 1 || t < durata - 1.2)) {
+          nuovaLacrima();
+          prossimaLacrima = t + L.intLacrima[0] + Math.random() * (L.intLacrima[1] - L.intLacrima[0]);
+        }
+      }
+
+      // Occhi in gioco
+      for (let n = 0; n < 2; n++) {
+        const [cx, cy] = CENTRI[n];
+        if (stato !== "pausa") {
+          const bers = stato === "gioco" ? bersaglioOcchio(n) : null;
+          const caricando = bers !== null;
+          caricaOcchio[n] += ((caricando ? 1 : 0) - caricaOcchio[n]) * Math.min(1, dt * (caricando ? 6 : 4));
+          let mx, my;
+          if (bers) {
+            const scatto = Math.sin(Math.floor(ora * 14 + n * 2.1) * 9.7) * 0.008;
+            mx = clamp((bers[0] - cx) / 1000, -0.42, 0.42) + scatto;
+            my = clamp((bers[1] - cy - 180) / 1500, -0.08, 0.16) + scatto * 0.5;
+          } else {
+            const lacrima = attacchi.some((a) => a.tipo === "lacrima" && a.occhio === n && a.eta < a.pre);
+            const scatto = Math.sin(Math.floor(ora * 3 + n * 1.7) * 12.9);
+            mx = clamp((px - cx) / 1100, -0.42, 0.42) + 0.025 * scatto;
+            my = clamp(0.04 + (py - SUOLO) / 1500 + 0.012 * scatto, -0.08, 0.14);
+            if (lacrima) my = Math.min(0.16, my + 0.06);
+          }
+          const k = Math.min(1, dt * (caricando ? 20 : 15));
+          sguardi[n][0] += (mx - sguardi[n][0]) * k;
+          sguardi[n][1] += (my - sguardi[n][1]) * k;
+          const distNorm = Math.min(1, Math.hypot(px - cx, py - cy) / 650);
+          const metaPup = Math.max(0.045, 0.155 - 0.03 * distNorm - 0.075 * caricaOcchio[n]);
+          pupillaR[n] += (metaPup - pupillaR[n]) * Math.min(1, dt * 8);
+        }
+        if (ora > prossimoBlink[n] + 0.22) prossimoBlink[n] = ora + 2.2 + Math.random() * 3.6;
+        const blink = (ora > prossimoBlink[n] && caricaOcchio[n] < 0.3) ? Math.max(0.03, Math.abs((ora - prossimoBlink[n]) / 0.11 - 1)) : 1;
+        disegnaOcchio(n, blink * (1 - 0.2 * caricaOcchio[n]), caricaOcchio[n], ora, CENTRI, 1, 11);
+      }
+
+      if (stato !== "pausa" && scintille.length < 30 && Math.random() < 0.45) {
+        scintille.push([CENTRI[Math.random() < 0.5 ? 0 : 1][0] + (Math.random() - 0.5) * 440, 125 + Math.random() * 150, (Math.random() - 0.5) * 24, -48 + Math.random() * 30, 1]);
+      }
+      for (const q of scintille) {
+        if (stato !== "pausa") { q[0] += q[2] * dt; q[1] += q[3] * dt; q[4] -= dt * 0.72; }
+        if (q[4] > 0) blitGlifo(11, "*", Math.max(3, Math.min(15, Math.floor(4 + 11 * q[4]))), q[0], q[1]);
+      }
+      scintille = scintille.filter((q) => q[4] > 0);
+
+      disegnaPiattaforme();
+
+      const corpo = [[px, py - 6], [px, py - 22], [px, py - 42]];
+      const sopravvissuti = [];
+      for (const a of attacchi) {
+        if (stato === "gioco") a.eta += dt;
+        if (a.eta < 0) { sopravvissuti.push(a); continue; }
+        const spara = a.eta >= a.pre;
+        let scaduto = false;
+
+        if (a.tipo === "raggio") {
+          const da = pupillaDi(a.occhio), fine = [a.a, SUOLO];
+          if (spara) {
+            disegnaRaggio(da, fine, ora);
+            if (stato === "gioco" && corpo.some((p) => distanza(p, da, fine) < 16)) { a.colpito = true; subisciDanno(); if (stato !== "gioco") break; }
+          } else {
+            disegnaTratteggio(da, fine, ora);
+            testo(">X<", SUOLO - 12, 20, null, a.a - 16, "left");
+          }
+          scaduto = a.eta >= a.pre + 0.30;
+          if (scaduto && !a.colpito && stato === "gioco") aggiungiPunti(40, px, py - 66);
+        } else if (a.tipo === "incrociato") {
+          const da0 = pupillaDi(0), da1 = pupillaDi(1), bers = [a.tx, a.ty];
+          const fine0 = estendiAlSuolo(da0, bers), fine1 = estendiAlSuolo(da1, bers);
+          if (spara) {
+            disegnaRaggio(da0, fine0, ora); disegnaRaggio(da1, fine1, ora);
+            if (stato === "gioco" && corpo.some((p) => distanza(p, da0, fine0) < 16 || distanza(p, da1, fine1) < 16)) { a.colpito = true; subisciDanno(); if (stato !== "gioco") break; }
+          } else {
+            disegnaTratteggio(da0, fine0, ora); disegnaTratteggio(da1, fine1, ora);
+            testo(Math.floor(a.eta * 12) % 2 === 0 ? "[X]" : " X ", a.ty - 10, 20, Math.floor(a.eta * 12) % 2 === 0 ? colCss(15) : colCss(10), a.tx - 17, "left");
+          }
+          scaduto = a.eta >= a.pre + a.durata;
+          if (scaduto && !a.colpito && stato === "gioco") aggiungiPunti(120, px, py - 68, "INCROCIO");
+        } else if (a.tipo === "spazzata") {
+          const da = pupillaDi(a.occhio);
+          if (spara) {
+            const prog = Math.min(1, (a.eta - a.pre) / a.durata);
+            const fine = [a.x0 + (a.x1 - a.x0) * prog, SUOLO];
+            disegnaRaggio(da, fine, ora);
+            if (stato === "gioco" && corpo.some((p) => distanza(p, da, fine) < 16)) { a.colpito = true; subisciDanno(); if (stato !== "gioco") break; }
+          } else {
+            disegnaTratteggio(da, [a.x0, SUOLO], ora);
+            const freccia = a.verso > 0 ? ">>>" : "<<<";
+            for (let fx = Math.min(a.x0, a.x1) + 20; fx < Math.max(a.x0, a.x1); fx += 52) {
+              if (Math.floor(ora * 10) % 2 === 0) testo(freccia, SUOLO - 12, 20, colCss(11), fx - 16, "left");
+            }
+            testo(">X<", SUOLO - 12, 20, colCss(15), a.x0 - 16, "left");
+          }
+          scaduto = a.eta >= a.pre + a.durata;
+          if (scaduto && !a.colpito && stato === "gioco") aggiungiPunti(90, px, py - 68, "SCHIVATA");
+        } else if (a.tipo === "onda") {
+          if (spara) {
+            if (stato === "gioco") {
+              a.x += a.verso * a.vel * dt;
+              if (a.y < SUOLO - 4 && Math.random() < 0.35) braci.push([a.x - a.verso * 36, a.y - 4 - Math.random() * 14, -a.verso * (40 + Math.random() * 60), (Math.random() - 0.5) * 50, 0.28]);
+            }
+            disegnaOnda(a.x, a.y, a.verso, ora);
+            if (stato === "gioco" && Math.abs(a.x - px) < 25 && py > a.y - 28 && py - 46 < a.y + 4) { a.colpito = true; subisciDanno(); if (stato !== "gioco") break; }
+          } else {
+            if (stato === "gioco") {
+              const diff = clamp(py, ONDA_Y_MIN, SUOLO) - a.y;
+              const passoY = a.velY * 1.4 * dt;
+              a.y += clamp(diff, -passoY, passoY);
+            }
+            for (let lx = SX + 18; lx < DX - 10; lx += 46) blitGlifo(11, "-", 5, lx, a.y - 8);
+            if (Math.floor(a.eta * 12) % 2 === 0) testo("!! SALTA !!", a.y - 34, 20, null, a.verso > 0 ? SX - 20 : DX - 108, "left");
+          }
+          scaduto = !(SX - 25 < a.x && a.x < DX + 25);
+          if (scaduto && !a.colpito && stato === "gioco") aggiungiPunti(60, px, py - 66);
+        } else if (a.tipo === "lacrima") {
+          const rx = Math.max(7, 12 * a.scala), ry = Math.max(10, 17 * a.scala);
+          if (spara) {
+            if (stato === "gioco") { a.vy += a.grav * dt; a.y += a.vy * dt; }
+            disegnaLacrima(a.x, a.y, a.scala, ora, true);
+            if (stato === "gioco") {
+              const rxH = rx * 0.86, ryH = ry * 0.82, cyH = a.y + ry * 0.16;
+              if (corpo.some(([bx, by]) => Math.pow((bx - a.x) / rxH, 2) + Math.pow((by - cyH) / ryH, 2) <= 1)) {
+                a.colpito = true; subisciDanno(); if (stato !== "gioco") break;
+              }
+            }
+            if (a.y + ry >= SUOLO) {
+              scaduto = true;
+              for (let k = 0; k < Math.max(8, Math.floor(10 * a.scala)); k++) {
+                braci.push([a.x + (Math.random() - 0.5) * rx * 1.2, SUOLO - 4, (Math.random() - 0.5) * 300 * Math.max(0.7, a.scala * 0.7), -60 - Math.random() * 160, 0.28 + Math.random() * 0.2]);
+              }
+              if (!a.colpito && stato === "gioco") aggiungiPunti(55, px, py - 66, "LACRIMA");
+            }
+          } else {
+            const prog = Math.min(1, a.eta / Math.max(0.05, a.pre));
+            const scAtt = a.scala * (0.25 + 0.75 * prog);
+            const ryAtt = Math.max(10, 17 * scAtt);
+            const tremore = Math.sin(ora * 42) * 1.8 * prog;
+            const yPre = a.yBordo + ryAtt * 1.15;
+            a.y = yPre;
+            disegnaTratteggio([a.x, yPre + ryAtt], [a.x, SUOLO], ora, 6);
+            disegnaLacrima(a.x + tremore, yPre, scAtt, ora, false);
+          }
+        }
+        if (!scaduto) sopravvissuti.push(a);
+      }
+      if (stato === "vinto" || stato === "perso") { requestAnimationFrame(frame); return; }
+      attacchi = sopravvissuti;
+
+      for (const q of polvere) {
+        if (stato !== "pausa") { q[0] += q[2] * dt; q[1] += q[3] * dt; q[3] += 110 * dt; q[4] -= dt; }
+        if (q[4] > 0) blitGlifo(11, q[5], Math.max(4, Math.min(13, Math.floor(q[4] * 38))), q[0], q[1]);
+      }
+      polvere = polvere.filter((q) => q[4] > 0);
+
+      if (invuln <= 0 || Math.floor(ora * 14) % 2 === 0) {
+        drawStickman(px, py, passo, corsaBlend, ariaBlend, vy, versoPg, landingTimer / LAND_DUR, dropBlend, ora);
+      }
+
+      for (const q of braci) {
+        if (stato !== "pausa") { q[0] += q[2] * dt; q[1] += q[3] * dt; q[3] += 420 * dt; q[4] -= dt; }
+        if (q[4] > 0) blitGlifo(11, ".", Math.max(4, Math.min(15, Math.floor(q[4] * 32))), q[0], q[1]);
+      }
+      braci = braci.filter((q) => q[4] > 0);
+
+      for (const pop of popups) {
+        if (stato !== "pausa") { pop[1] -= 48 * dt; pop[3] -= dt; }
+        if (pop[3] > 0) testo(pop[2], pop[1], 12, colCss(Math.max(5, Math.min(15, Math.floor(pop[3] * 24)))), pop[0], "center");
+      }
+      popups = popups.filter((pop) => pop[3] > 0);
+
+      // HUD
+      if (modalita === 0) {
+        testo("A TEMPO", 12, 20, colCss(10), 32, "left");
+        testo(`RESISTI: ${Math.max(0, durata - t).toFixed(1).padStart(5, "0")}s   ${nomeLiv}`, 12, 20);
+      } else {
+        const cuori = viteMax <= 6 ? Array.from({ length: viteMax }, (_, k) => (k < vite ? "<3" : "..")).join(" ") : `<3 ${vite}/${viteMax}`;
+        testo(`VITE: ${cuori}`, 12, 20, colCss(vite > 1 || Math.floor(ora * 8) % 2 === 0 ? 15 : 8), 32, "left");
+        testo(`TEMPO: ${t.toFixed(1).padStart(5, "0")}s   ${nomeLiv}`, 12, 20);
+        const pTxt = `PUNTI: ${String(Math.floor(punti)).padStart(6, "0")}   REC: ${String(Math.max(recLiv, Math.floor(punti))).padStart(6, "0")}`;
+        testo(pTxt, 12, 20, colCss(12), LARG - 32, "right");
+      }
+
+      if (stato === "pausa") {
+        testo("= P A U S A =", 365, 52, colCss(15));
+        testo("P o INVIO riprendi  -  ESC menu", 435, 20);
+      }
+
+      if (colpoFlash > 0) {
+        const [r, g, b] = colRgb(15);
+        const alpha = Math.min(1, colpoFlash / 0.14) * 0.37;
+        ctx.fillStyle = `rgba(${r},${g},${b},${alpha})`;
+        ctx.fillRect(0, 0, LARG, ALT);
+      }
+
+      if (scossa > 0) {
+        const amp = scossa * 14;
+        const ox = (Math.random() * 2 - 1) * amp;
+        const oy = (Math.random() * 2 - 1) * amp;
+        ctx.save();
+        ctx.translate(ox, oy);
+        ctx.restore();
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  })();
+  </script>
+</body>
+</html>
