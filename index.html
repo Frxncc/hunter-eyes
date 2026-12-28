@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8">
+<title>Hunter Eyes</title>
+<meta name="claude:search" content="Hunter Eyes è un gioco arcade in stile ASCII: uno stickman schiva raggi, onde e lacrime di due occhi giganti. Modalità a tempo ed endless, comandi da tastiera e touch.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
+html,body{margin:0;height:100%;background:#000}
+body{display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+canvas{max-width:100%;max-height:100%;aspect-ratio:16/9;width:100%;object-fit:contain}
+</style></head><body><canvas id="c" width="1280" height="720"></canvas>
+<script>
+const cv=document.getElementById('c'),g=cv.getContext('2d');
+const TOUCH=matchMedia('(hover: none) and (pointer: coarse)').matches;
+const R=(a,b)=>a+Math.random()*(b-a),cl=(v,a,b)=>Math.max(a,Math.min(b,v));
+const TINTE=[[255,40,15],[40,255,90],[40,150,255],[185,60,255],[255,165,20],[225,235,245]];
+const LIV=[
+ {n:'FACILE',pausa:1.78,pre:1.04,vel:300,dop:.15,molt:1,inc:.10,spa:.08,lac:[5.8,8.2],vy:75,gr:390},
+ {n:'MEDIO',pausa:1.30,pre:.86,vel:375,dop:.32,molt:1.5,inc:.19,spa:.14,lac:[4.6,6.8],vy:150,gr:620},
+ {n:'DIFFICILE',pausa:.98,pre:.72,vel:445,dop:.48,molt:2,inc:.25,spa:.20,lac:[3.6,5.5],vy:255,gr:900},
+ {n:'INCUBO',pausa:.72,pre:.58,vel:525,dop:.64,molt:3,inc:.31,spa:.24,lac:[2.8,4.4],vy:390,gr:1280}];
+const SUOLO=630,SX=130,DX=1150,PIATT=[[212,410,545],[527,762,460],[877,1076,545]],CEN=[[325,200],[955,200]];
+let tinta=0,modo=0,liv=1,secondi=30,viteScelte=3,audio=true,stato='menu',rec=0;
+try{rec=+localStorage.getItem('he_rec')||0}catch(e){}
+const col=i=>{const v=cl(i,0,15)/15;return `rgb(${TINTE[tinta].map(c=>Math.min(255,c*(.18+v)+130*v**4)|0)})`};
+
+// ---------- caratteri ----------
+const cache={};
+function glifo(ch,i,s){const k=ch+'_'+(i|0)+'_'+s+'_'+tinta;let o=cache[k];
+ if(!o){o=cache[k]=document.createElement('canvas');o.width=o.height=s*2;const x=o.getContext('2d');
+  x.font=`bold ${s}px Consolas,"DejaVu Sans Mono",monospace`;x.textAlign='center';x.textBaseline='middle';x.fillStyle=col(i|0);x.fillText(ch,s,s)}
+ return o}
+const car=(ch,x,y,i=15,s=20)=>g.drawImage(glifo(ch,i,s),x-s,y-s);
+function testo(t,y,i=12,s=20,x=640){g.font=`bold ${s}px Consolas,"DejaVu Sans Mono",monospace`;g.textAlign='center';g.textBaseline='middle';g.fillStyle=col(i);g.fillText(t,x,y)}
+
+// ---------- suoni ----------
+let ac;
+function suona(f0,f1,d,v=.03){if(!audio||!ac)return;const o=ac.createOscillator(),a=ac.createGain(),t=ac.currentTime;
+ o.type='square';o.frequency.setValueAtTime(f0,t);o.frequency.exponentialRampToValueAtTime(f1,t+d);
+ a.gain.setValueAtTime(v,t);a.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(a).connect(ac.destination);o.start(t);o.stop(t+d)}
+
+// ---------- occhi ----------
+const occhi=[0,1].map(()=>({gx:0,gy:0,carica:0,blink:2}));
+function occhio(n,ap,ora){const e=occhi[n],[cx,cy]=CEN[n],L=n?-1:1,c=e.carica;
+ for(let i=0;i<=100;i++){const X=(i*6-300)/262,cur=Math.max(0,1-X*X),basso=.21*cur+.11*L*X,alto=basso-.47*cur**.7*ap,brow=-.45+.13*L*X+.045*c;
+  for(let j=0;j<31;j++){const Y=(j*9-150)/262,gr=((i*73+j*151)%97)/97;let v=0;
+   if(Math.abs(X)<1&&Y>alto&&Y<basso){const dx=X-e.gx,dy=Y-e.gy-.11*L*e.gx,r=Math.hypot(dx,dy),an=Math.atan2(dy,dx);
+    v=.64-.34*X*X-.1*gr;
+    if(r<.29){v=.5+.2*Math.sin(an*23+3*Math.sin(r*40))+.13*Math.sin(an*9-r*25)+.14*Math.sin(ora*4-r*40)+.25*c;
+     if(Math.abs(r-.17)<.014)v=.9;if(r>.25)v=.2;if(r<.115-.055*c)v=0;
+     if(Math.hypot(dx+.09,dy+.06)<.045)v=1}
+    v*=cl(.38+(Y-alto)*6,0,1)}
+   if(Math.abs(X)<1){if(Math.abs(Y-alto)<.028||Math.abs(Y-basso)<.019)v=.62+.35*c;
+    else if(Y<alto-.025&&Y>alto-.085&&Math.sin((X+L*Y*.9)*75)>.45)v=.42;
+    else if(Math.abs(Y-alto+.11)<.018)v=.27;
+    else if(Math.abs(Y-basso-.08*(.5+cur*.5))<.018)v=.3}
+   if(Math.abs(X)<1.1&&Math.abs(Y-brow)<.072+.022*L*X&&gr>.08)v=.28+.45*gr;
+   const q=v*15|0;if(q>1)car(' ..:-==++**##%@@'[Math.min(q,15)],cx-300+i*6,cy-150+j*9,q,11)}}}
+const pupilla=n=>[CEN[n][0]+occhi[n].gx*262,CEN[n][1]+occhi[n].gy*262];
+
+// ---------- partita ----------
+let P,att,part,t,punti,vite,prossimo,lacrima,stadio,invuln,morte,scossa,avviso;
+function inizia(){P={x:640,y:SUOLO,vx:0,vy:0,terra:true,giu:0,passo:0,verso:1};att=[];part=[];t=0;punti=0;vite=modo?viteScelte:1;
+ prossimo=1;lacrima=3;stadio=0;invuln=0;scossa=0;avviso=0;stato='gioco'}
+function schizzi(x,y,n,v=200,ch='*'){for(let i=0;i<n;i++)part.push({x,y,vx:R(-v,v),vy:R(-v*1.6,v*.3),vita:R(.3,1.3),c:ch[i%ch.length]})}
+function salvaRec(){if(modo&&punti>rec){rec=punti|0;try{localStorage.setItem('he_rec',rec)}catch(e){}}}
+function danno(){if(invuln>0||stato!=='gioco')return;suona(150,30,.45,.08);scossa=.3;
+ if(modo&&--vite>0){invuln=1.7;return}
+ salvaRec();stato='morte';morte=1.5;scossa=1;att=[];part=[];schizzi(P.x,P.y-25,90,260,'O|/\\-*#')}
+const corpo=()=>[6,22,42].map(h=>[P.x,P.y-h]);
+function tocca(a,b,d=16){const vx=b[0]-a[0],vy=b[1]-a[1];return corpo().some(p=>{const k=cl(((p[0]-a[0])*vx+(p[1]-a[1])*vy)/(vx*vx+vy*vy),0,1);return Math.hypot(p[0]-a[0]-k*vx,p[1]-a[1]-k*vy)<d})}
+function raggio(a,b,ora){const dx=b[0]-a[0],dy=b[1]-a[1],l=Math.hypot(dx,dy),nx=dy/l,ny=-dx/l;
+ for(const[s,c,i]of[[-12,':',7],[12,':',7],[-6,'#',11],[6,'#',11],[0,'@',15]])for(let k=0;k<l;k+=12){const w=s+Math.sin(ora*42+k)*2;car(c,a[0]+dx*k/l+nx*w,a[1]+dy*k/l+ny*w,i)}}
+function tratto(a,b,ora){for(let k=1;k<28;k++){const q=(k+ora*6%1)/28;car(':',a[0]+(b[0]-a[0])*q,a[1]+(b[1]-a[1])*q,8,14)}}
+const alSuolo=(a,b)=>{const k=(SUOLO-a[1])/(b[1]-a[1]);return[a[0]+(b[0]-a[0])*k,SUOLO]};
+
+function nuovoAttacco(){const L=LIV[liv],m=1+.04*stadio,pre=L.pre/m,o=Math.random()<.5?0:1,base={eta:0,pre,o,colpito:false};
+ const metti=x=>att.push(Object.assign({},base,x));
+ if(Math.random()<.14)return metti({tipo:'pilastro',x:P.x});
+ const r=Math.random(),c=t=>att.some(a=>a.tipo===t),doppi=c('incrociato')||c('spazzata');
+ if(r<.26&&!c('onda')){const v=P.x>640?1:-1;return metti({tipo:'onda',v,x:v>0?SX:DX,y:cl(P.y,SUOLO-210,SUOLO),vel:L.vel*m})}
+ if(r<.26+L.inc&&!doppi)return metti({tipo:'incrociato',tx:cl(P.x,SX+20,DX-20),ty:cl(P.y-24,SUOLO-210,SUOLO-20),pre:pre+.16,pts:120});
+ if(r<.26+L.inc+L.spa&&!doppi){const v=P.x<360?1:P.x>920?-1:o*2-1,x0=cl(P.x-v*115,SX+20,DX-20),x1=cl(P.x+v*215,SX+20,DX-20);
+  return metti({tipo:'spazzata',x0,x1,pre:pre+.12,dur:Math.max(.75,Math.abs(x1-x0)/(185+liv*25)),pts:90})}
+ metti({tipo:'raggio',x:P.x});
+ if(Math.random()<L.dop)metti({tipo:'raggio',o:1-o,eta:-.15,x:cl(P.x+(Math.random()<.5?-1:1)*R(85,155),SX+18,DX-18)})}
+
+// aggiorna e disegna un attacco; true = finito
+function attacco(a,dt,ora){const via=a.eta>=a.pre,T=a.tipo;
+ if(via&&!a.suono){a.suono=1;suona(T==='lacrima'?900:220,T==='lacrima'?250:60,.25,.025)}
+ const colpisci=s=>{if(s){a.colpito=true;danno()}};
+ if(T==='raggio'){const p=pupilla(a.o),f=[a.x,SUOLO];if(via){raggio(p,f,ora);colpisci(tocca(p,f))}else{tratto(p,f,ora);testo('>X<',SUOLO-4)/*marker*/;testo('>X<',SUOLO-4,13,20,a.x)}return a.eta>=a.pre+.3}
+ if(T==='incrociato'){for(const n of[0,1]){const p=pupilla(n),f=alSuolo(p,[a.tx,a.ty]);if(via){raggio(p,f,ora);colpisci(tocca(p,f))}else tratto(p,f,ora)}
+  if(!via)testo('[X]',a.ty,15,20,a.tx);return a.eta>=a.pre+.36}
+ if(T==='spazzata'){const p=pupilla(a.o),k=cl((a.eta-a.pre)/a.dur,0,1),f=[a.x0+(a.x1-a.x0)*k,SUOLO];
+  if(via){raggio(p,f,ora);colpisci(tocca(p,f))}else{tratto(p,f,ora);for(let k=.2;k<1;k+=.2)testo(a.x1>a.x0?'>>>':'<<<',SUOLO-4,11,18,a.x0+(a.x1-a.x0)*k)}return a.eta>=a.pre+a.dur}
+ if(T==='onda'){if(via){a.x+=a.v*a.vel*dt;for(let k=-5;k<=5;k++){const h=Math.max(1,Math.round(3-Math.abs(k)*.45+Math.sin(ora*25+k)*.5));for(let j=0;j<h;j++)car(j===h-1?'^':'#',a.x+k*8,a.y-10-j*10,15-j*2-Math.abs(k))}
+   colpisci(Math.abs(a.x-P.x)<25&&P.y>a.y-28&&P.y-46<a.y+4)}
+  else{a.y+=cl(cl(P.y,SUOLO-210,SUOLO)-a.y,-400*dt,400*dt);for(let x=SX;x<DX;x+=46)car('-',x,a.y-8,5,14);if(a.eta*12%2<1)testo('!! SALTA !!',a.y-34,14,20,a.v>0?SX+40:DX-40)}
+  return a.x<SX-25||a.x>DX+25}
+ if(T==='pilastro'){if(!via){testo('/!\\',SUOLO-4,a.eta*12%2<1?15:9,20,a.x);for(let y=SUOLO-40;y>0;y-=34)car(':',a.x,y,6)}
+  else{for(let y=SUOLO-8;y>-10;y-=15)for(let k=-3;k<=3;k++)car(k?Math.abs(k)<3?'#':':':'@',a.x+k*9+Math.sin(ora*30+y)*3,y,15-Math.abs(k)*3);colpisci(Math.abs(P.x-a.x)<32)}
+  return a.eta>=a.pre+.45}
+ // lacrima
+ if(via){a.vy+=a.gr*dt;a.y+=a.vy*dt}else{a.y=a.y0;tratto([a.x,a.y+30],[a.x,SUOLO],ora)}
+ const s=via?1:.3+.7*a.eta/a.pre;
+ [' ^ ',' /o\\ ','(o@o)','(###)',' \\_/ '].forEach((r,j)=>[...r.trim()].forEach((c,i,q)=>car(c,a.x+(i-(q.length-1)/2)*9*s,a.y+(j-2)*11*s,j>1?14:11,18)));
+ if(via)colpisci(corpo().some(([x,y])=>((x-a.x)/17)**2+((y-a.y-4)/23)**2<=1));
+ if(a.y+26>=SUOLO){schizzi(a.x,SUOLO-4,14,150,'.o');return true}return false}
+
+// ---------- stickman ----------
+function linea(x0,y0,x1,y1,i){g.save();g.translate((x0+x1)/2,(y0+y1)/2);g.rotate(Math.atan2(y1-y0,x1-x0)-Math.PI/2);g.drawImage(glifo('|',i,17),-17,-17);g.restore()}
+function arto(x,y,a,b,l,i){const mx=x+Math.sin(a)*l,my=y+Math.cos(a)*l;linea(x,y,mx,my,i);linea(mx,my,mx+Math.sin(b)*l,my+Math.cos(b)*l,i)}
+function stickman(ora){const{x,y,verso:v,terra,passo,vx,vy}=P,k=cl(Math.abs(vx)/390,0,1),by=y-24-(terra?Math.abs(Math.sin(passo))*3*k:0),sx=x+v*4*k,sy=by-15+Math.sin(ora*3.6)*(1-k);
+ for(const[f,i]of[[Math.PI,9],[0,15]]){const s=Math.sin(passo+f),d=f?-1:1;
+  let ga=s*.86*k+d*.18*(1-k),gb=ga-.2*k-.9*k*Math.max(0,-Math.cos(passo+f-.3)),ba=-.8*s*k+d*.45*(1-k),bb=ba+.9*k;
+  if(!terra){ga=d>0?1:-.45;gb=d>0?-.3:-1;ba=d*(vy<0?2.2:1.7);bb=d*2.4}
+  arto(x,by,ga*v,gb*v,12,i);arto(sx,sy,ba*v,bb*v,9.5,i)}
+ linea(x,by,sx,sy,15);car('O',sx+v*2*k,sy-11,15)}
+
+// ---------- comandi ----------
+const tasti={},dita={};
+function salta(){if(P.terra){P.vy=-620;P.terra=false;suona(260,620,.12,.015)}}
+function scendi(){if(P.terra&&P.y<SUOLO-1){P.giu=.22;P.y+=4;P.terra=false}}
+function azione(k){
+ if(k==='c')tinta=(tinta+1)%6;else if(k==='n')audio=!audio;
+ else if(stato==='menu'){if(k==='modo')modo=1-modo;if(k==='liv')liv=(liv+1)%4;const d=k==='piu'?1:k==='meno'?-1:0;
+  if(d){if(modo)viteScelte=cl(viteScelte+d,1,99);else secondi=cl(secondi+d*5,5,995)}if(k==='enter')inizia()}
+ else if(k==='esc'){salvaRec();stato='menu'}
+ else if(stato==='gioco'){if(k==='su')salta();if(k==='giu')scendi();if(k==='p')stato='pausa'}
+ else if(stato==='pausa'){if(k==='p'||k==='enter')stato='gioco'}
+ else if(stato!=='morte'){if(k==='enter')inizia();if(k==='m')stato='menu'}}
+const MAPPA={' ':'su',w:'su',arrowup:'su',s:'giu',arrowdown:'giu',enter:'enter',escape:'esc',p:'p',c:'c',n:'n',m:'m',tab:'modo',l:'liv','+':'piu','-':'meno',arrowright:'piu',arrowleft:'meno'};
+addEventListener('keydown',e=>{if(TOUCH)return;ac=ac||new AudioContext();const k=e.key.toLowerCase();tasti[k]=true;if(MAPPA[k]){e.preventDefault();if(!e.repeat)azione(MAPPA[k])}});
+addEventListener('keyup',e=>delete tasti[e.key.toLowerCase()]);
+// [x, y, larghezza, scritta, azione, altezza] - solo sui dispositivi touch
+function fila(voci,w,spazio,y,h){const x0=640-(voci.length*(w+spazio)-spazio)/2;return voci.map(([n,a],i)=>[x0+i*(w+spazio),y,w,n,a,h])}
+function bottoni(){
+ if(!TOUCH||stato==='morte')return[];
+ if(stato==='gioco')return[[10,570,185,'<','sin',145],[245,570,185,'>','des',145],[850,570,185,'GIU','giu',145],[1085,570,185,'SALTA','su',145],[1150,48,120,'II','p',85]];
+ if(stato==='menu')return[...fila([['MODALITÀ','modo'],['LIVELLO','liv'],['-','meno'],['+','piu']],260,45,540,75),...fila([['COLORE','c'],['AUDIO','n'],['GIOCA','enter']],300,70,635,75)];
+ return fila(stato==='pausa'?[['RIPRENDI','p'],['MENU','esc']]:[['RIPROVA','enter'],['MENU','m'],['COLORE','c']],300,70,590,100)}
+const dentro=(x,y)=>bottoni().find(b=>x>=b[0]-12&&x<=b[0]+b[2]+12&&y>=b[1]-8&&y<=b[1]+b[5]+8);
+function punto(e){const r=cv.getBoundingClientRect(),s=Math.min(r.width/1280,r.height/720);return[(e.clientX-r.left-(r.width-1280*s)/2)/s,(e.clientY-r.top-(r.height-720*s)/2)/s]}
+addEventListener('pointerdown',e=>{ac=ac||new AudioContext();ac.resume();if(!TOUCH)return;const b=dentro(...punto(e));
+ if(!b)return;if(b[4]==='sin'||b[4]==='des')dita[e.pointerId]=b[4];else azione(b[4])});
+// scivolando col dito si passa da < a > senza staccarlo
+addEventListener('pointermove',e=>{if(!(e.pointerId in dita))return;const b=dentro(...punto(e));if(b&&(b[4]==='sin'||b[4]==='des'))dita[e.pointerId]=b[4]});
+addEventListener('contextmenu',e=>e.preventDefault());
+for(const ev of['pointerup','pointercancel'])addEventListener(ev,e=>delete dita[e.pointerId]);
+addEventListener('blur',()=>{for(const k in tasti)delete tasti[k];for(const k in dita)delete dita[k];if(stato==='gioco')stato='pausa'});
+
+// ---------- ciclo ----------
+function fisica(dt){t+=dt;const L=LIV[liv];if(modo)punti+=15*L.molt*dt;invuln-=dt;P.giu-=dt;scossa-=dt;avviso-=dt;
+ const d=Object.values(dita),dir=((tasti.d||tasti.arrowright||d.includes('des'))?1:0)-((tasti.a||tasti.arrowleft||d.includes('sin'))?1:0);
+ if(dir)P.verso=dir;P.vx+=(dir*390-P.vx)*Math.min(1,dt*18);P.x=cl(P.x+P.vx*dt,SX+14,DX-14);P.passo+=dt*14.5*Math.abs(P.vx)/390;
+ const prima=P.y;P.vy+=1700*dt;P.y+=P.vy*dt;P.terra=false;
+ if(P.vy>=0&&P.giu<=0)for(const[a,b,y]of PIATT)if(P.x>=a-8&&P.x<=b+8&&prima<=y+6&&P.y>=y){P.y=y;P.vy=0;P.terra=true;break}
+ if(P.y>=SUOLO){P.y=SUOLO;P.vy=0;P.terra=true}
+ if(!modo&&t>=secondi){stato='vinto';return}
+ if(modo&&Math.min(8,t/30|0)>stadio){stadio++;scossa=.25;avviso=1.8}
+ if(t>prossimo&&(modo||t<secondi-1)){suona(90,420,.3,.015);nuovoAttacco();prossimo=t+L.pausa*R(.84,1.15)/(1+.08*stadio)}
+ if(t>lacrima&&(modo||t<secondi-1.2)){const o=Math.random()<.5?0:1,x=cl(P.x+R(-65,65),CEN[o][0]-200,CEN[o][0]+200);att.push({tipo:'lacrima',o,x,y:250,y0:250,vy:L.vy,gr:L.gr,eta:0,pre:L.pre+.18,colpito:false});lacrima=t+R(...L.lac)}}
+function scena(dt,ora){
+ if(stato==='vinto'||stato==='perso'){testo(stato==='vinto'?'SEI SOPRAVVISSUTO!':'HAI PERSO',230,15,56);testo(`Hai resistito ${t.toFixed(1)} secondi   |   ${LIV[liv].n}`,320);if(modo)testo(`Punteggio: ${punti|0}   |   Record: ${rec}`,370,14);if(!TOUCH)testo('INVIO riprova · M menu · C colore',450,10);return}
+ const gioca=stato==='gioco'||stato==='pausa';
+ occhi.forEach((e,n)=>{if(stato!=='pausa'){const a=gioca&&att.find(a=>a.eta>=0&&(a.o===n&&(a.tipo==='raggio'||a.tipo==='spazzata')||a.tipo==='incrociato'));
+   const tx=a?(a.tx||a.x||a.x0):gioca?P.x:640+Math.sin(ora*.45)*400,k=Math.min(1,dt*15);
+   e.carica+=((a||stato==='morte'?1:0)-e.carica)*Math.min(1,dt*6);e.gx+=(cl((tx-CEN[n][0])/1000,-.42,.42)-e.gx)*k;e.gy+=((a?.1:.04)-e.gy)*k}
+  if(ora>e.blink+.22)e.blink=ora+R(2.2,5.8);
+  occhio(n,stato==='morte'?1.3:ora>e.blink&&e.carica<.3?Math.max(.03,Math.abs((ora-e.blink)/.11-1)):1-.2*e.carica,ora)});
+ if(stato==='menu'){testo('H U N T E R   E Y E S',370,15,52);
+  testo(`Modalità: ${modo?'ENDLESS':'A TEMPO'}`,440,13);testo(modo?`Vite: ${viteScelte}   |   Record: ${rec}`:`Secondi da sopravvivere: ${secondi}`,475,13);testo(`Difficoltà: ${LIV[liv].n}`,510,13);
+  if(!TOUCH)testo('INVIO gioca · TAB modalità · L livello · frecce valore · C colore · N audio · A/D muovi · SPAZIO salta',560,8,16);return}
+ if(gioca){testo('='.repeat((DX-SX)/11|0),SUOLO+4,13,20);for(let r=1;r<4;r++)testo('/\\ '.repeat(32-r*2),SUOLO+4+r*18,8-r*2);
+  for(const[a,b,y]of PIATT){testo('['+'='.repeat((b-a)/11-2|0)+']',y+4,12,20,(a+b)/2);testo('\\'+'-'.repeat((b-a)/11-4|0)+'/',y+18,5,20,(a+b)/2)}
+  if(stato==='gioco'){att=att.filter(a=>{a.eta+=dt;return a.eta<0||!attacco(a,dt,ora)&&stato==='gioco'})}
+  if(stato!=='morte'){if(invuln<=0||ora*14%2<1)stickman(ora);
+   testo(modo?`VITE: ${vite}   TEMPO: ${t.toFixed(1)}s   PUNTI: ${punti|0}   REC: ${Math.max(rec,punti|0)}`:`RESISTI: ${Math.max(0,secondi-t).toFixed(1)}s   ${LIV[liv].n}`,22)}
+  if(avviso>0)testo('GLI OCCHI SI ARRABBIANO!',340,15);
+  if(stato==='pausa'){testo('= P A U S A =',365,15,52);if(!TOUCH)testo('P riprendi · ESC menu',420,10)}}
+ for(const q of part){if(stato!=='pausa'){q.x+=q.vx*dt;q.y+=q.vy*dt;q.vy+=450*dt;q.vita-=dt}if(q.vita>0)car(q.c,q.x,q.y,5+q.vita*9)}
+ part=part.filter(q=>q.vita>0)}
+let ultimo=0;
+function frame(ms){const dt=Math.min(.05,(ms-ultimo)/1000),ora=ms/1000;ultimo=ms;
+ if(stato==='gioco')fisica(dt);else scossa-=dt;
+ if(stato==='morte'&&(morte-=dt)<=0)stato='perso';
+ g.setTransform(1,0,0,1,0,0);g.fillStyle='#000';g.fillRect(0,0,1280,720);
+ if(scossa>0)g.translate(R(-7,7),R(-7,7));
+ scena(dt,ora);
+ g.setTransform(1,0,0,1,0,0);
+ g.strokeStyle=col(6);g.lineWidth=2;for(const[x,y,w,n,,h]of bottoni()){g.strokeRect(x,y,w,h);testo(n,y+h/2,13,20,x+w/2)}
+ if(TOUCH&&innerHeight>innerWidth)testo('Ruota il telefono in orizzontale',340,15,36);
+ requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+</script></body></html>
